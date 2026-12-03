@@ -203,7 +203,8 @@ def test_sec_11_finalized_redemption_dispatches_exact_calldata_once():
 def test_sec_12_documented_checkout_adapter_import_and_finality_dispatch():
     c = mod.IntentMandateGuard()
     mid = make_mandate(c)
-    tid = issue(c, mid, nonce=7)
+    tid_unfinalized = issue(c, mid, nonce=7)
+    tid_finalized = issue(c, mid, nonce=8)
     finalized = {"ready": False}
     dispatched = []
     adapter = IntentExecutionAdapter(
@@ -213,10 +214,16 @@ def test_sec_12_documented_checkout_adapter_import_and_finality_dispatch():
         wait_for_finality=lambda _t: finalized["ready"],
     )
     with pytest.raises(ExecutionAdapterError, match="not finalized"):
-        adapter.consume_and_execute(tid, TARGET, METHOD, PAYLOAD, action_handler=lambda *a: dispatched.append(a))
+        adapter.consume_and_execute(
+            tid_unfinalized, TARGET, METHOD, PAYLOAD, action_handler=lambda *a: dispatched.append(a)
+        )
     assert dispatched == []
     finalized["ready"] = True
     rec = adapter.consume_and_execute(
-        tid, TARGET, METHOD, PAYLOAD, action_handler=lambda t, m, cd: dispatched.append((t, m, cd)) or {"ok": True}
+        tid_finalized,
+        TARGET,
+        METHOD,
+        PAYLOAD,
+        action_handler=lambda t, m, cd: dispatched.append((t, m, cd)) or {"ok": True},
     )
     assert rec["proof_verified"] is True and rec["state_after"] == "REDEEMED" and len(dispatched) == 1
