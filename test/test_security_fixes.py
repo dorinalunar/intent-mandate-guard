@@ -16,7 +16,6 @@ mod = load_contract(ROOT)
 gl = sys.modules["genlayer"]
 UserError = gl.vm.UserError
 
-sys.path.insert(0, str(ROOT / "contracts"))
 sys.path.insert(0, str(ROOT))
 from ExecutionAdapter import ExecutionAdapterError, IntentExecutionAdapter  # noqa: E402
 
@@ -199,3 +198,25 @@ def test_sec_11_finalized_redemption_dispatches_exact_calldata_once():
     )
     assert record["proof_verified"] is True and record["state_after"] == "REDEEMED"
     assert len(calls) == 1 and json.loads(calls[0])["params"]["maxSlippageBps"] == 25
+
+
+def test_sec_12_documented_checkout_adapter_import_and_finality_dispatch():
+    c = mod.IntentMandateGuard()
+    mid = make_mandate(c)
+    tid = issue(c, mid, nonce=7)
+    finalized = {"ready": False}
+    dispatched = []
+    adapter = IntentExecutionAdapter(
+        _Guard(c),
+        chain_id=61997,
+        contract_address="0xaca0da3b7b6cc25d8b65040f325f98603bead072",
+        wait_for_finality=lambda _t: finalized["ready"],
+    )
+    with pytest.raises(ExecutionAdapterError, match="not finalized"):
+        adapter.consume_and_execute(tid, TARGET, METHOD, PAYLOAD, action_handler=lambda *a: dispatched.append(a))
+    assert dispatched == []
+    finalized["ready"] = True
+    rec = adapter.consume_and_execute(
+        tid, TARGET, METHOD, PAYLOAD, action_handler=lambda t, m, cd: dispatched.append((t, m, cd)) or {"ok": True}
+    )
+    assert rec["proof_verified"] is True and rec["state_after"] == "REDEEMED" and len(dispatched) == 1

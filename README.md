@@ -94,6 +94,10 @@ Autonomous agents and off-chain executors need bounded authority before interact
     python3 scripts/validate_schemas.py
     python3 -m pytest -v
 
+### 2b. Verify ExecutionAdapter Import & Finality Dispatch
+
+    python3 scripts/demo_adapter_dispatch.py
+
 ### 2. Run the Web Console Locally
 
     cd web

@@ -6,12 +6,78 @@ dispatched, and records verifiable external action enforcement.
 """
 import hashlib
 import json
-from IntentMandateGuard import (
-    PROTOCOL_TAG,
-    STUDIO_DEV_CHAIN_ID,
-    to_canonical_json,
-    parse_intent_payload,
-)
+import sys
+import types
+
+
+def _ensure_genlayer_module() -> None:
+    """Provides a minimal genlayer module when importing contract constants/helpers
+    outside a GenLayer VM runtime (without aliasing test modules)."""
+    if "genlayer" in sys.modules:
+        return
+    try:
+        import genlayer  # noqa: F401
+        return
+    except ModuleNotFoundError:
+        pass
+
+    gl_stub = types.ModuleType("genlayer")
+
+    class _UserError(Exception):
+        def __init__(self, message=""):
+            super().__init__(message)
+            self.message = message
+
+    class _Contract:
+        pass
+
+    class _TreeMap(dict):
+        def __class_getitem__(cls, _item):
+            return cls
+
+    class _Public:
+        @staticmethod
+        def write(fn):
+            return fn
+
+        @staticmethod
+        def view(fn):
+            return fn
+
+    class _Address:
+        def __init__(self, value):
+            self.as_hex = str(getattr(value, "as_hex", value)).lower()
+
+        def __str__(self):
+            return self.as_hex
+
+    gl_stub.Address = _Address
+    gl_stub.Contract = _Contract
+    gl_stub.contract = types.SimpleNamespace(Contract=_Contract)
+    gl_stub.TreeMap = _TreeMap
+    gl_stub.u256 = int
+    gl_stub.public = _Public()
+    gl_stub.vm = types.SimpleNamespace(UserError=_UserError)
+    gl_stub.gl = gl_stub
+    sys.modules["genlayer"] = gl_stub
+
+
+_ensure_genlayer_module()
+
+try:
+    from contracts.IntentMandateGuard import (
+        PROTOCOL_TAG,
+        STUDIO_DEV_CHAIN_ID,
+        to_canonical_json,
+        parse_intent_payload,
+    )
+except ModuleNotFoundError:
+    from IntentMandateGuard import (  # type: ignore[no-redef]
+        PROTOCOL_TAG,
+        STUDIO_DEV_CHAIN_ID,
+        to_canonical_json,
+        parse_intent_payload,
+    )
 
 
 class ExecutionAdapterError(Exception):
@@ -73,11 +139,8 @@ class IntentExecutionAdapter:
         }
         intent_json = to_canonical_json(proposed_intent)
 
-        # Validate structure before redemption
         validated_intent = parse_intent_payload(intent_json)
 
-        # Refuse BEFORE burning the ticket: the contract strips whitespace, so a padded field would
-        # redeem successfully and then fail the field-level check below, wasting the ticket.
         if (
             validated_intent["target"] != target
             or validated_intent["method"] != method
@@ -95,10 +158,7 @@ class IntentExecutionAdapter:
                 "[ADAPTER_HALT] no finality waiter configured; refusing to act on an unfinalized redemption"
             )
 
-        # Fetch pre-redemption ticket state to verify anchor metadata
         ticket_before = self.guard.get_ticket(ticket_id)
-
-        # Consume the ticket on-chain (reverts if not executor, not ACTIVE, expired, or mismatched)
         redemption = self.guard.redeem_ticket(ticket_id, intent_json)
 
         proof_hash = redemption.get("proof_hash")
@@ -108,7 +168,6 @@ class IntentExecutionAdapter:
         if not proof_hash or proof_hash in self.consumed_proofs:
             raise ExecutionAdapterError("[ADAPTER_HALT] Missing or already-consumed proof hash")
 
-        # Prove that the redeemed intent is identical to the external action parameters
         if redeemed_intent != validated_intent:
             raise ExecutionAdapterError(
                 "[ADAPTER_HALT] Redeemed intent does not match external action payload"
@@ -123,7 +182,6 @@ class IntentExecutionAdapter:
                 "[ADAPTER_HALT] Field-level mismatch between redeemed ticket and target calldata"
             )
 
-        # Recompute cryptographic anchor hash independently to prove anchor integrity
         expected_anchor = {
             "protocol": PROTOCOL_TAG,
             "chain_id": int(ticket_before["anchor"]["chain_id"]),
@@ -143,13 +201,11 @@ class IntentExecutionAdapter:
                 "[ADAPTER_HALT] Cryptographic proof_hash verification failed"
             )
 
-        # Act only once the redemption is final; an ACCEPTED transaction can still be appealed.
         if self.wait_for_finality is not None and not self.wait_for_finality(int(ticket_id)):
             raise ExecutionAdapterError(
                 "[ADAPTER_HALT] redemption not finalized; external effect not dispatched"
             )
 
-        # Construct exact deterministic calldata and dispatch external action
         exact_calldata = build_canonical_calldata(target, method, calldata_payload)
         calldata_sha256 = hashlib.sha256(exact_calldata.encode("utf-8")).hexdigest()
 
