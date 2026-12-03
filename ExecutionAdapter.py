@@ -10,74 +10,92 @@ import sys
 import types
 
 
-def _ensure_genlayer_module() -> None:
-    """Provides a minimal genlayer module when importing contract constants/helpers
-    outside a GenLayer VM runtime (without aliasing test modules)."""
-    if "genlayer" in sys.modules:
-        return
+def _load_contract_helpers():
+    """Loads protocol constants and canonical payload helpers from contracts/IntentMandateGuard.py
+    without requiring a live GenVM runtime or test-only sys.modules aliases."""
     try:
-        import genlayer  # noqa: F401
-        return
-    except ModuleNotFoundError:
+        from contracts.IntentMandateGuard import (
+            PROTOCOL_TAG,
+            STUDIO_DEV_CHAIN_ID,
+            to_canonical_json,
+            parse_intent_payload,
+        )
+        return PROTOCOL_TAG, STUDIO_DEV_CHAIN_ID, to_canonical_json, parse_intent_payload
+    except Exception:
         pass
 
-    gl_stub = types.ModuleType("genlayer")
+    from pathlib import Path
 
-    class _UserError(Exception):
-        def __init__(self, message=""):
-            super().__init__(message)
-            self.message = message
+    contract_file = Path(__file__).resolve().parent / "contracts" / "IntentMandateGuard.py"
+    source = contract_file.read_text(encoding="utf-8")
 
-    class _Contract:
-        pass
+    # Provide minimal GenVM symbols in an isolated namespace solely to evaluate module-level
+    # constants and pure canonicalization helpers when GenVM is not installed.
+    gl_ns = sys.modules.get("genlayer")
+    if gl_ns is None:
+        gl_ns = types.ModuleType("genlayer")
 
-    class _TreeMap(dict):
-        def __class_getitem__(cls, _item):
-            return cls
+        class _UserError(Exception):
+            def __init__(self, message=""):
+                super().__init__(message)
+                self.message = message
 
-    class _Public:
-        @staticmethod
-        def write(fn):
-            return fn
+        class _Contract:
+            pass
 
-        @staticmethod
-        def view(fn):
-            return fn
+        class _TreeMap(dict):
+            def __class_getitem__(cls, _item):
+                return cls
 
-    class _Address:
-        def __init__(self, value):
-            self.as_hex = str(getattr(value, "as_hex", value)).lower()
+        class _Public:
+            @staticmethod
+            def write(fn):
+                return fn
 
-        def __str__(self):
-            return self.as_hex
+            @staticmethod
+            def view(fn):
+                return fn
 
-    gl_stub.Address = _Address
-    gl_stub.Contract = _Contract
-    gl_stub.contract = types.SimpleNamespace(Contract=_Contract)
-    gl_stub.TreeMap = _TreeMap
-    gl_stub.u256 = int
-    gl_stub.public = _Public()
-    gl_stub.vm = types.SimpleNamespace(UserError=_UserError)
-    gl_stub.gl = gl_stub
-    sys.modules["genlayer"] = gl_stub
+        class _Address:
+            def __init__(self, value):
+                self.as_hex = str(getattr(value, "as_hex", value)).lower()
 
+            def __str__(self):
+                return self.as_hex
 
-_ensure_genlayer_module()
+        gl_ns.Address = _Address
+        gl_ns.Contract = _Contract
+        gl_ns.contract = types.SimpleNamespace(Contract=_Contract)
+        gl_ns.TreeMap = _TreeMap
+        gl_ns.u256 = int
+        gl_ns.public = _Public()
+        gl_ns.vm = types.SimpleNamespace(UserError=_UserError)
+        gl_ns.gl = gl_ns
+        sys.modules["genlayer"] = gl_ns
 
-try:
-    from contracts.IntentMandateGuard import (
-        PROTOCOL_TAG,
-        STUDIO_DEV_CHAIN_ID,
-        to_canonical_json,
-        parse_intent_payload,
+    isolated = {
+        "__name__": "contracts.IntentMandateGuard",
+        "__file__": str(contract_file),
+        "gl": gl_ns,
+        "Address": getattr(gl_ns, "Address", object),
+        "TreeMap": getattr(gl_ns, "TreeMap", dict),
+        "u256": getattr(gl_ns, "u256", int),
+    }
+    exec(compile(source, str(contract_file), "exec"), isolated)
+    return (
+        isolated["PROTOCOL_TAG"],
+        isolated["STUDIO_DEV_CHAIN_ID"],
+        isolated["to_canonical_json"],
+        isolated["parse_intent_payload"],
     )
-except ModuleNotFoundError:
-    from IntentMandateGuard import (  # type: ignore[no-redef]
-        PROTOCOL_TAG,
-        STUDIO_DEV_CHAIN_ID,
-        to_canonical_json,
-        parse_intent_payload,
-    )
+
+
+(
+    PROTOCOL_TAG,
+    STUDIO_DEV_CHAIN_ID,
+    to_canonical_json,
+    parse_intent_payload,
+) = _load_contract_helpers()
 
 
 class ExecutionAdapterError(Exception):
